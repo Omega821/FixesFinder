@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>FixesFinder</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+  body { margin:0; font-family: Arial, sans-serif; background:#0f172a; color:#e5e7eb; }
+  header { padding:12px; background:#020617; font-size:22px; font-weight:800; text-align:center; letter-spacing:0.2px; }
+
+  #controls{
+    position:relative;
+    padding:10px;
+    background:#020617;
+    display:flex;
+    gap:8px;
+    align-items:center;
+    flex-wrap:wrap;
+  }
+
+  button, input[type="text"]{
+    background:#020617; color:#fff; border:1px solid #334155;
+    padding:10px; border-radius:10px; font-size:16px;
+  }
+  button{ cursor:pointer; }
+  button.active{ background:#1e293b; border-color:#60a5fa; }
+
+  #searchWrap{ position:relative; flex:1; min-width:280px; }
+  #search{ width:100%; box-sizing:border-box; }
+
+  #results{
+    position:absolute;
+    top:48px;
+    left:0;
+    right:0;
+    background:#020617;
+    border:1px solid #334155;
+    border-radius:12px;
+    padding:8px;
+    z-index:2000;
+
+    display:none;
+    grid-template-columns:repeat(auto-fill, minmax(150px, 1fr));
+    gap:8px;
+
+    max-height:320px;
+    overflow-y:auto;
+  }
+
+  .result{
+    border:1px solid #334155;
+    border-radius:12px;
+    padding:10px;
+    cursor:pointer;
+    background:#020617;
+  }
+  .result:hover{ background:#1e293b; border-color:#60a5fa; }
+  .rTop{ display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .rId{ font-weight:900; letter-spacing:0.2px; }
+  .rScore{ font-size:11px; padding:2px 7px; border-radius:999px; border:1px solid #334155; color:#cbd5f5; }
+  .rSub{
+    margin-top:6px; font-size:12px; color:#cbd5f5; line-height:1.25;
+    overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  }
+
+  #map{ height: calc(100vh - 120px); }
+
+  .status{
+    font-size:12px; color:#cbd5f5;
+    padding:10px 12px;
+    background:#020617;
+    border-top:1px solid #0b1220;
+  }
+  .status b{ color:#fff; }
+
+  /* Popup styling */
+  .leaflet-popup-content-wrapper{
+    background:#020617;
+    color:#e5e7eb;
+    border:1px solid #334155;
+    border-radius:14px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+  }
+  .leaflet-popup-tip{
+    background:#020617;
+    border:1px solid #334155;
+  }
+  .popup-title{
+    font-weight:900;
+    letter-spacing:0.3px;
+    margin:0 0 6px 0;
+    font-size:16px;
+  }
+  .popup-sub{
+    color:#9ca3af;
+    font-size:12px;
+    margin:0 0 10px 0;
+  }
+  .popup-table{
+    font-size:12px;
+    border-collapse:collapse;
+    width:100%;
+  }
+  .popup-table td{
+    padding:3px 6px;
+    vertical-align:top;
+    border-top: 1px solid rgba(51,65,85,0.55);
+  }
+  .popup-table tr:first-child td{ border-top:none; }
+  .popup-table td:first-child{
+    font-weight:800;
+    color:#93c5fd;
+    white-space:nowrap;
+  }
+  .popup-scroll{
+    max-height:220px;
+    overflow:auto;
+    border:1px solid rgba(51,65,85,0.55);
+    border-radius:12px;
+  }
+  .popup-actions{
+    display:flex;
+    gap:8px;
+    margin-top:10px;
+    justify-content:flex-end;
+  }
+  .mini-btn{
+    font-size:12px;
+    padding:7px 10px;
+    border-radius:10px;
+    border:1px solid #334155;
+    background:#0b1220;
+    color:#e5e7eb;
+    cursor:pointer;
+  }
+  .mini-btn:hover{
+    background:#1e293b;
+    border-color:#60a5fa;
+  }
+</style>
+</head>
+
+<body>
+<header>FixesFinder</header>
+
+<div id="controls">
+  <button id="exactBtn" class="active">Exact</button>
+  <button id="soundBtn">Sound</button>
+
+  <div id="searchWrap">
+    <input id="search" placeholder="Loading FIX_BASE.csv…" disabled />
+    <div id="results"></div>
+  </div>
+</div>
+
+<div id="map"></div>
+<div class="status" id="status"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+/**
+ * Put this HTML next to FIX_BASE.csv (same folder).
+ * Open via http:// (local server), not file://
+ *   python -m http.server 8000
+ *   http://localhost:8000/index.html
+ */
+const FIX_FILE = "./FIX_BASE.csv";
+
+// ================= MAP =================
+const map = L.map("map").setView([39, -98], 4);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 }).addTo(map);
+let marker = null;
+
+// ================= UI =================
+const searchBox = document.getElementById("search");
+const resultsDiv = document.getElementById("results");
+const statusEl = document.getElementById("status");
+const exactBtn = document.getElementById("exactBtn");
+const soundBtn = document.getElementById("soundBtn");
+
+let mode = "exact";
+exactBtn.onclick = () => { mode="exact"; exactBtn.classList.add("active"); soundBtn.classList.remove("active"); hideResults(); updateStatus(); };
+soundBtn.onclick = () => { mode="sound"; soundBtn.classList.add("active"); exactBtn.classList.remove("active"); hideResults(); updateStatus(); };
+
+// ================= CSV PARSING =================
+function splitCSVLine(line) {
+  return line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(s => s.replace(/^"|"$/g, ""));
+}
+function parseCSV(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim().length);
+  const headers = splitCSVLine(lines[0]).map(h => h.trim());
+  const rows = [];
+  for (let i=1;i<lines.length;i++) {
+    const parts = splitCSVLine(lines[i]);
+    const obj = {};
+    for (let j=0;j<headers.length;j++) obj[headers[j]] = (parts[j] ?? "").trim();
+    rows.push(obj);
+  }
+  return { headers, rows };
+}
+
+// ================= ESCAPE =================
+function escapeHtml(s) {
+  return (s ?? "").toString()
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#039;");
+}
+
+// ================= FIELD DETECTION =================
+let headers = [];
+let rows = [];
+let idField = null;
+let latField = null;
+let lonField = null;
+let lonFlip = false;
+
+function detectIdField(headers) {
+  const h = headers.map(x => x.toLowerCase());
+  const candidates = ["fix_identifier","fix_ident","fix_id","ident","identifier","name","fix"];
+  for (const c of candidates) {
+    const idx = h.indexOf(c);
+    if (idx >= 0) return headers[idx];
+  }
+  return headers[0];
+}
+
+function detectCoordFields(headers) {
+  const lower = headers.map(h => h.toLowerCase());
+  const directLat = ["latitude","lat","latitude_dd","lat_dd","fix_latitude","fix_lat"];
+  const directLon = ["longitude","lon","long","longitude_dd","lon_dd","fix_longitude","fix_lon","fix_long"];
+
+  let latH = null, lonH = null;
+  for (const c of directLat) { const i = lower.indexOf(c); if (i >= 0) { latH = headers[i]; break; } }
+  for (const c of directLon) { const i = lower.indexOf(c); if (i >= 0) { lonH = headers[i]; break; } }
+
+  if (!latH) { const cand = headers.find(h => h.toLowerCase().includes("lat")); if (cand) latH = cand; }
+  if (!lonH) { const cand = headers.find(h => h.toLowerCase().includes("lon") || h.toLowerCase().includes("long")); if (cand) lonH = cand; }
+
+  return { latH, lonH };
+}
+
+function median(nums) {
+  const a = nums.slice().sort((x,y)=>x-y);
+  const n = a.length;
+  if (!n) return null;
+  const mid = Math.floor(n/2);
+  return n % 2 ? a[mid] : (a[mid-1]+a[mid])/2;
+}
+
+function detectLonFlip(rows, lonField) {
+  if (!lonField) return false;
+  let pos = 0, neg = 0;
+  const vals = [];
+  const sampleN = Math.min(800, rows.length);
+
+  for (let i=0;i<sampleN;i++) {
+    const v = (rows[i][lonField] ?? "").toString().trim();
+    if (!v) continue;
+    if (/[EW]$/i.test(v) || v.includes("-")) continue; // DMS
+    const n = parseFloat(v);
+    if (!Number.isFinite(n) || Math.abs(n) > 180) continue;
+    if (n > 0) pos++;
+    if (n < 0) neg++;
+    vals.push(Math.abs(n));
+  }
+
+  const med = median(vals);
+  if (neg > 0) return false;
+  if (pos > 20 && med != null && med >= 60 && med <= 170) return true;
+  if (lonField.toLowerCase().includes("west") && pos > 0) return true;
+  return false;
+}
+
+// ================= COORD PARSING =================
+function parseDMS(value, isLat) {
+  const v = (value ?? "").toString().trim().toUpperCase();
+  if (!v) return null;
+
+  let m = v.match(/^(\d{2,3})-(\d{2})-(\d{2}(?:\.\d+)?)([NSEW])$/);
+  if (m) {
+    const deg = parseFloat(m[1]), min = parseFloat(m[2]), sec = parseFloat(m[3]);
+    const hemi = m[4];
+    if (![deg,min,sec].every(Number.isFinite)) return null;
+    let dec = deg + (min/60) + (sec/3600);
+    if (hemi === "S" || hemi === "W") dec *= -1;
+    if (isLat && Math.abs(dec) > 90) return null;
+    if (!isLat && Math.abs(dec) > 180) return null;
+    return dec;
+  }
+
+  m = v.match(/^(\d{2,3})(\d{2})(\d{2}(?:\.\d+)?)([NSEW])$/);
+  if (m) {
+    const deg = parseFloat(m[1]), min = parseFloat(m[2]), sec = parseFloat(m[3]);
+    const hemi = m[4];
+    if (![deg,min,sec].every(Number.isFinite)) return null;
+    let dec = deg + (min/60) + (sec/3600);
+    if (hemi === "S" || hemi === "W") dec *= -1;
+    if (isLat && Math.abs(dec) > 90) return null;
+    if (!isLat && Math.abs(dec) > 180) return null;
+    return dec;
+  }
+  return null;
+}
+
+function parseCoordValue(value, isLat) {
+  const v = (value ?? "").toString().trim();
+  if (!v) return null;
+  if (/[NSEW]$/i.test(v) || v.includes("-")) return parseDMS(v, isLat);
+  const n = parseFloat(v);
+  if (!Number.isFinite(n)) return null;
+  if (isLat && Math.abs(n) > 90) return null;
+  if (!isLat && Math.abs(n) > 180) return null;
+  return n;
+}
+
+function findCoordsInRow(row) {
+  if (latField && lonField) {
+    const lat = parseCoordValue(row[latField], true);
+    let lon = parseCoordValue(row[lonField], false);
+
+    if (lat != null && lon != null) {
+      const lonRaw = (row[lonField] ?? "").toString().trim().toUpperCase();
+      const lonIsDms = /[EW]$/.test(lonRaw) || lonRaw.includes("-");
+      if (!lonIsDms && lonFlip && lon > 0) lon = -lon;
+      if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return { lat, lon };
+    }
+  }
+  return null;
+}
+
+// ================= POPUP CONTENT (ALL INFO) =================
+function buildPopupHTML(ident, row, coords) {
+  const title = `<div class="popup-title">${escapeHtml(ident || "Waypoint")}</div>`;
+  const sub = coords
+    ? `<div class="popup-sub">${escapeHtml(coords.lat.toFixed(6))}, ${escapeHtml(coords.lon.toFixed(6))}${lonFlip ? " (lon corrected)" : ""}</div>`
+    : `<div class="popup-sub">No usable coordinates found for this record.</div>`;
+
+  let table = "";
+  for (const [k,v] of Object.entries(row)) {
+    const vv = (v ?? "").toString().trim();
+    if (!vv) continue;
+    table += `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(vv)}</td></tr>`;
+  }
+  if (!table) table = `<tr><td>Info</td><td>No fields</td></tr>`;
+
+  return `
+    ${title}
+    ${sub}
+    <div class="popup-scroll">
+      <table class="popup-table">${table}</table>
+    </div>
+    <div class="popup-actions">
+      <button class="mini-btn" id="ffCopyBtn" type="button">Copy coords</button>
+      <button class="mini-btn" id="ffCloseBtn" type="button">Close</button>
+    </div>
+  `;
+}
+
+function bindPopupActions(ident, coords) {
+  const root = document.querySelector(".leaflet-popup-content");
+  if (!root) return;
+
+  const closeBtn = root.querySelector("#ffCloseBtn");
+  const copyBtn  = root.querySelector("#ffCopyBtn");
+
+  if (closeBtn) {
+    closeBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      map.closePopup();
+      if (marker) marker.closePopup();
+    });
+  }
+
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = coords
+        ? `${(ident||"").trim()} ${coords.lat.toFixed(6)} ${coords.lon.toFixed(6)}`.trim()
+        : `${(ident||"").trim()}`.trim();
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = "Copied!";
+        setTimeout(()=>{ copyBtn.textContent="Copy coords"; }, 900);
+      } catch {
+        copyBtn.textContent = "Copy failed";
+        setTimeout(()=>{ copyBtn.textContent="Copy coords"; }, 900);
+      }
+    });
+  }
+}
+
+/**
+ * ✅ FIXED BEHAVIOR:
+ * - Always closes previous popup
+ * - Always removes previous marker
+ * - Always creates new marker at new coordinates
+ * - Always recenters BEFORE opening popup
+ * => no more "new result shows at old marker location"
+ */
+function showFix(row) {
+  const ident = ((row[idField] ?? "") + "").toUpperCase().trim() || "WAYPOINT";
+  const coords = findCoordsInRow(row);
+  if (!coords) return false;
+
+  // hard reset previous selection
+  map.closePopup();
+  if (marker) {
+    try { map.removeLayer(marker); } catch {}
+    marker = null;
+  }
+
+  // create new marker at correct position
+  marker = L.marker([coords.lat, coords.lon]).addTo(map);
+
+  // recenter first (so popup opens in the right view)
+  map.setView([coords.lat, coords.lon], 10, { animate: true, duration: 0.5 });
+
+  // open popup with all info
+  marker.bindPopup(buildPopupHTML(ident, row, coords), { maxWidth: 560 }).openPopup();
+  marker.on("popupopen", () => bindPopupActions(ident, coords));
+
+  return true;
+}
+
+// ================= MATCHING (SOUND) =================
+function soundex(s) {
+  s = (s||"").toUpperCase().replace(/[^A-Z]/g,"");
+  if (!s) return "";
+  const map = {B:1,F:1,P:1,V:1,C:2,G:2,J:2,K:2,Q:2,S:2,X:2,Z:2,D:3,T:3,L:4,M:5,N:5,R:6};
+  let r = s[0], last = map[s[0]] || "";
+  for (let i=1;i<s.length && r.length<4;i++) {
+    const c = map[s[i]] || "";
+    if (c && c !== last) r += c;
+    last = c;
+  }
+  return (r + "000").slice(0,4);
+}
+function compress(s) { return (s||"").toUpperCase().replace(/[^A-Z0-9]/g,"").replace(/(.)\1+/g, "$1"); }
+
+function levenshtein(a, b) {
+  a = a || ""; b = b || "";
+  const dp = Array(b.length + 1).fill(0).map(() => Array(a.length + 1).fill(0));
+  for (let i=0;i<=b.length;i++) dp[i][0]=i;
+  for (let j=0;j<=a.length;j++) dp[0][j]=j;
+  for (let i=1;i<=b.length;i++) {
+    for (let j=1;j<=a.length;j++) {
+      dp[i][j] = Math.min(
+        dp[i-1][j]+1,
+        dp[i][j-1]+1,
+        dp[i-1][j-1] + (a[j-1]===b[i-1]?0:1)
+      );
+    }
+  }
+  return dp[b.length][a.length];
+}
+
+function trigrams(s) {
+  s = compress(s);
+  if (s.length <= 2) return new Set([s]);
+  const set = new Set();
+  for (let i=0;i<s.length-2;i++) set.add(s.slice(i,i+3));
+  return set;
+}
+function diceCoeff(a, b) {
+  const A = trigrams(a), B = trigrams(b);
+  let inter = 0;
+  for (const x of A) if (B.has(x)) inter++;
+  return (2 * inter) / (A.size + B.size || 1);
+}
+
+function scoreSoundLike(q, cand) {
+  const Qraw = (q||"").toUpperCase().trim();
+  const Craw = (cand||"").toUpperCase().trim();
+  if (!Qraw || !Craw) return 0;
+
+  const Q = compress(Qraw);
+  const C = compress(Craw);
+  if (!Q || !C) return 0;
+
+  let score = 0;
+
+  // substring makes ANT match CANTT
+  if (C.includes(Q)) score += 12;
+  if (Q.includes(C)) score += 6;
+
+  // edit distance
+  const ed = levenshtein(C, Q);
+  score += Math.max(0, 10 - ed * 2);
+
+  // phonetic
+  if (soundex(Qraw) === soundex(Craw)) score += 6;
+
+  // trigram similarity
+  score += Math.round(diceCoeff(Q, C) * 8);
+
+  // guard for very short queries
+  if (Q.length === 1) score = 0;
+  if (Q.length === 2 && score < 10) score = 0;
+
+  return score;
+}
+
+// ================= RESULTS UI =================
+function hideResults() {
+  resultsDiv.style.display = "none";
+  resultsDiv.innerHTML = "";
+}
+
+function previewRow(row) {
+  const keys = Object.keys(row);
+  const low = keys.map(k => k.toLowerCase());
+  const pick = (name) => {
+    const i = low.indexOf(name);
+    return i >= 0 ? row[keys[i]] : "";
+  };
+  return pick("description") || pick("remarks") || pick("state") || pick("city") || "";
+}
+
+function updateStatus(extra="") {
+  const coordMsg = (latField && lonField)
+    ? ` | <b>Coords:</b> ${escapeHtml(latField)} / ${escapeHtml(lonField)}${lonFlip ? " (lon corrected)" : ""}`
+    : ` | <b>Coords:</b> not detected`;
+  const base = `<b>Loaded:</b> ${rows.length ? rows.length.toLocaleString() + " fixes" : "none"} | <b>Mode:</b> ${mode === "exact" ? "Exact" : "Sound"}${coordMsg}`;
+  statusEl.innerHTML = extra ? `${base} | ${extra}` : base;
+}
+
+// ================= LOAD =================
+async function fetchTextWithTimeout(url, ms=60000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+(async function init() {
+  try {
+    if (location.protocol === "file:") throw new Error("file_protocol_block");
+
+    const txt = await fetchTextWithTimeout(FIX_FILE, 60000);
+    const parsed = parseCSV(txt);
+    headers = parsed.headers;
+    rows = parsed.rows;
+
+    idField = detectIdField(headers);
+
+    const coords = detectCoordFields(headers);
+    latField = coords.latH;
+    lonField = coords.lonH;
+    lonFlip = detectLonFlip(rows, lonField);
+
+    searchBox.disabled = false;
+    searchBox.placeholder = "Search a fix (exact or sound-alike)…";
+    updateStatus();
+
+  } catch (e) {
+    console.error(e);
+    searchBox.disabled = true;
+    searchBox.placeholder = "Failed to load FIX_BASE.csv";
+    if (e && e.message === "file_protocol_block") {
+      updateStatus(`<span style="color:#fca5a5"><b>Error:</b> open via <b>http://</b> (not file://). Run: <b>python -m http.server</b></span>`);
+    } else {
+      updateStatus(`<span style="color:#fca5a5"><b>Error:</b> cannot fetch FIX_BASE.csv</span>`);
+    }
+  }
+})();
+
+// ================= SEARCH =================
+function doSearch() {
+  hideResults();
+  const qRaw = searchBox.value.trim();
+  if (!qRaw) return;
+  const q = qRaw.toUpperCase();
+
+  if (mode === "exact") {
+    const hit = rows.find(r => (r[idField]||"").toUpperCase() === q);
+    if (hit) showFix(hit);
+    return;
+  }
+
+  const scored = rows.map(r => {
+    const ident = (r[idField]||"").toUpperCase().trim();
+    const score = scoreSoundLike(q, ident);
+    return { r, ident, score };
+  }).filter(x => x.score > 0)
+    .sort((a,b) => b.score - a.score)
+    .slice(0, 40);
+
+  if (!scored.length) return;
+
+  resultsDiv.style.display = "grid";
+  resultsDiv.innerHTML = "";
+
+  scored.forEach(x => {
+    const el = document.createElement("div");
+    el.className = "result";
+    el.innerHTML = `
+      <div class="rTop">
+        <div class="rId">${escapeHtml(x.ident)}</div>
+        <div class="rScore">${x.score}</div>
+      </div>
+      <div class="rSub">${escapeHtml(previewRow(x.r))}</div>
+    `;
+    el.onclick = () => {
+      hideResults();
+      showFix(x.r); // ✅ always recenters and places marker correctly now
+    };
+    resultsDiv.appendChild(el);
+  });
+}
+
+searchBox.addEventListener("input", doSearch);
+searchBox.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); doSearch(); }
+});
+
+document.addEventListener("click", (e) => {
+  const wrap = document.getElementById("searchWrap");
+  if (!wrap.contains(e.target)) hideResults();
+});
+</script>
+
+</body>
+</html>
